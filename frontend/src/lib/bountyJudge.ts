@@ -19,6 +19,10 @@ export interface Bounty {
   evidence_url: string;
   verdict: string;
   reasons: string;
+  /** Unix seconds of the submission (0 while open). */
+  submitted_at: number;
+  /** Unix seconds after which the poster may recover (0 unless submitted). */
+  recoverable_at: number;
 }
 
 export interface TransactionReceipt {
@@ -27,14 +31,6 @@ export interface TransactionReceipt {
   blockNumber?: number;
   [key: string]: any;
 }
-
-type FeePresetLevel = "low" | "standard" | "high";
-
-const PRESET_OPTIONS: Record<FeePresetLevel, Record<string, unknown>> = {
-  low: { appealRounds: 0n, rotations: [0n] },
-  standard: { appealRounds: 1n, rotations: [0n, 0n] },
-  high: { appealRounds: 2n, rotations: [0n, 0n, 0n] },
-};
 
 /** Recursively turn genlayer-js Maps (TreeMap / dataclass) into plain objects. */
 function toPlain(value: any): any {
@@ -61,6 +57,8 @@ function bountyFromRaw(raw: any): Bounty {
     evidence_url: String(o.evidence_url ?? ""),
     verdict: String(o.verdict ?? ""),
     reasons: String(o.reasons ?? ""),
+    submitted_at: Number(o.submitted_at ?? 0),
+    recoverable_at: Number(o.recoverable_at ?? 0),
   };
 }
 
@@ -86,43 +84,54 @@ export class BountyJudge {
     }
   }
 
+  /**
+   * Build the fee preset for a write (genlayer-js 2.x).
+   * Fees are MANDATORY on Bradbury since Studio v0.123 — a write without
+   * them fails. First try the method-specific simulation-based estimate
+   * (estimateTransactionFeesForWrite); if the simulation is unavailable
+   * (e.g. the public RPC has no gen_call), fall back to the generic
+   * network preset, which is sufficient for these methods. Returns
+   * undefined only when both fail — the write then surfaces the
+   * "fees are required" error instead of failing silently.
+   */
   private async estimateFees(
     functionName: string,
     args: unknown[],
-    value: bigint = 0n,
-    level: FeePresetLevel = "standard"
+    value: bigint = 0n
   ): Promise<Record<string, unknown> | undefined> {
-    if (typeof this.client?.estimateTransactionFees !== "function") {
-      return undefined;
-    }
     try {
-      const options = PRESET_OPTIONS[level];
-      let estimate = await this.client.estimateTransactionFees(options);
-      if (
-        typeof this.client.simulateWriteContract === "function" &&
-        typeof this.client.estimateTransactionFeesFromSimulation === "function"
-      ) {
-        const simulation = await this.client.simulateWriteContract({
+      if (typeof this.client?.estimateTransactionFeesForWrite === "function") {
+        const est = await this.client.estimateTransactionFeesForWrite({
           address: this.contractAddress,
           functionName,
           args,
-          includeReceipt: true,
           value,
         });
-        estimate = await this.client.estimateTransactionFeesFromSimulation(
-          simulation
-        );
+        if (est?.distribution) {
+          const fees: Record<string, unknown> = { distribution: est.distribution };
+          if (est.messageAllocations) fees.messageAllocations = est.messageAllocations;
+          if (est.feeValue !== undefined) fees.feeValue = est.feeValue;
+          return fees;
+        }
       }
-      const est = estimate?.estimate ?? estimate;
-      if (!est?.distribution) return undefined;
-      const fees: Record<string, unknown> = { distribution: est.distribution };
-      if (est.messageAllocations) fees.messageAllocations = est.messageAllocations;
-      const feeValue = est.feeValue ?? est.fee_value;
-      if (feeValue !== undefined) fees.feeValue = feeValue;
-      return fees;
+    } catch {
+      // Fall through to the generic preset below.
+    }
+    try {
+      if (typeof this.client?.estimateTransactionFees === "function") {
+        const est = await this.client.estimateTransactionFees();
+        const e = est?.estimate ?? est;
+        if (e?.distribution) {
+          const fees: Record<string, unknown> = { distribution: e.distribution };
+          if (e.messageAllocations) fees.messageAllocations = e.messageAllocations;
+          if (e.feeValue !== undefined) fees.feeValue = e.feeValue;
+          return fees;
+        }
+      }
     } catch {
       return undefined;
     }
+    return undefined;
   }
 
   private async write(
@@ -203,6 +212,17 @@ export class BountyJudge {
 
   async cancelBounty(bountyId: number): Promise<TransactionReceipt> {
     return this.write("cancel_bounty", [bountyId]);
+  }
+
+  /**
+   * Recover the escrowed reward of a bounty stuck in "submitted" past its
+   * 7-day recovery deadline (see the contract's recover_bounty). Only the
+   * poster may call it, and only after recoverable_at has passed — the
+   * contract reverts before the deadline so judging always gets its full
+   * window first.
+   */
+  async recoverBounty(bountyId: number): Promise<TransactionReceipt> {
+    return this.write("recover_bounty", [bountyId]);
   }
 }
 
