@@ -41,6 +41,31 @@ function statusLabel(status: string): string {
   }
 }
 
+/** "29 Nov 2026, 19:41 UTC" for a unix-seconds timestamp (0 → "—"). */
+function fmtDateTime(ts: number): string {
+  if (!ts) return "—";
+  return new Date(ts * 1000).toLocaleString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "UTC",
+    timeZoneName: "short",
+  });
+}
+
+/** "6d 23h 59m" until recoverable_at, or "now" once it has passed. */
+function fmtCountdown(recoverableAt: number, now: number): string {
+  if (!recoverableAt) return "—";
+  const diff = recoverableAt - now;
+  if (diff <= 0) return "now";
+  const d = Math.floor(diff / 86400);
+  const h = Math.floor((diff % 86400) / 3600);
+  const m = Math.floor((diff % 3600) / 60);
+  return `${d}d ${h}h ${m}m`;
+}
+
 export default function App() {
   const [account, setAccount] = useState<string>("");
   const [chainId, setChainId] = useState<number>(0);
@@ -52,6 +77,8 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string>("");
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  // Unix seconds, re-rendered every 30s so the recovery countdown stays live.
+  const [now, setNow] = useState<number>(() => Math.floor(Date.now() / 1000));
 
   // Create-bounty form
   const [title, setTitle] = useState("");
@@ -93,6 +120,14 @@ export default function App() {
     setChainId(getChainId());
     refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    const t = setInterval(
+      () => setNow(Math.floor(Date.now() / 1000)),
+      30_000
+    );
+    return () => clearInterval(t);
+  }, []);
 
   useEffect(() => {
     const provider = (window as any).ethereum;
@@ -181,6 +216,13 @@ export default function App() {
   const canSubmit = (b: Bounty) => b.status === "open" && account && !isPoster(b);
   const canJudge = (b: Bounty) => b.status === "submitted";
   const canCancel = (b: Bounty) => b.status === "open" && isPoster(b);
+  // Recovery: submitted + poster + the 7-day deadline has passed. Before the
+  // deadline the contract reverts, so the button stays hidden until then.
+  const canRecover = (b: Bounty) =>
+    b.status === "submitted" &&
+    isPoster(b) &&
+    b.recoverable_at > 0 &&
+    now >= b.recoverable_at;
 
   return (
     <div className="page">
@@ -333,6 +375,17 @@ export default function App() {
                   <strong>Verdict: {b.verdict}</strong> — {b.reasons}
                 </p>
               )}
+              {b.status === "submitted" && (
+                <p className="recovery">
+                  <strong>Submitted:</strong> {fmtDateTime(b.submitted_at)}
+                  {" · "}
+                  <strong>Recoverable:</strong> {fmtDateTime(b.recoverable_at)}
+                  {b.recoverable_at > 0 &&
+                    (now >= b.recoverable_at
+                      ? " — recovery is available now."
+                      : ` — recoverable in ${fmtCountdown(b.recoverable_at, now)}. If judging never completes, the poster can reclaim the full reward after this deadline.`)}
+                </p>
+              )}
               <div className="actions">
                 {canSubmit(b) && (
                   <button onClick={() => setSubmittingFor(submittingFor === b.id ? null : b.id)}>
@@ -366,6 +419,21 @@ export default function App() {
                     disabled={busy === `cancel-${b.id}`}
                   >
                     Cancel + refund
+                  </button>
+                )}
+                {canRecover(b) && (
+                  <button
+                    className="danger"
+                    onClick={() =>
+                      runAction(
+                        `recover-${b.id}`,
+                        () => judge.recoverBounty(b.id),
+                        "Reward recovered — bounty cancelled and refunded in full."
+                      )
+                    }
+                    disabled={busy === `recover-${b.id}`}
+                  >
+                    {busy === `recover-${b.id}` ? "Recovering…" : "Recover reward"}
                   </button>
                 )}
               </div>
@@ -407,7 +475,10 @@ export default function App() {
         <p className="muted">
           Testnet only (Bradbury). Rewards are testnet GEN from the faucet — no
           real funds. If a bounty is rejected, the reward is refunded to the
-          poster in full; if accepted, it is paid to the hunter.
+          poster in full; if accepted, it is paid to the hunter. If judging
+          never completes, the poster can recover the full reward once the
+          7-day recovery deadline shown on the bounty has passed — no funds
+          are ever stuck.
         </p>
       </footer>
     </div>
