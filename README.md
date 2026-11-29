@@ -131,8 +131,8 @@ on Studionet instead. Web and LLM calls are mocked (`vm.mock_web`,
 ## Deploying to Bradbury testnet (user steps)
 
 Bradbury is GenLayer's public testnet (chain ID **4221**, RPC
-`https://rpc-bradbury.genlayer.com`, explorer
-`https://explorer-bradbury.genlayer.com/`).
+`https://rpc.testnet-chain.genlayer.com`, explorer
+`https://scan.testnet-chain.genlayer.com/`).
 
 1. **Get testnet GEN** from the official faucet:
    https://testnet-faucet.genlayer.foundation
@@ -162,6 +162,43 @@ Bradbury is GenLayer's public testnet (chain ID **4221**, RPC
 
 Never deploy this to mainnet and never fund it with real GEN. There is no
 mainnet deployment path in this repo.
+
+## Recovery for stuck submissions (added 2026-11-29, steward fix)
+
+Before this fix, a bounty in `submitted` could lock its reward forever:
+`cancel_bounty` only worked while the bounty was `open`, and the only exit
+from `submitted` was `judge_bounty` — so if judging never completed (the
+evidence URL cannot be fetched, or validators never reach consensus), the
+reward was stuck. The contract now has a bounded, on-chain recovery path:
+
+- `submit_deliverable` records `submitted_at` (unix seconds, from the
+  transaction datetime — GenVM pins it deterministically, see `_now_unix`
+  in `contracts/BountyJudge.py`).
+- `recover_bounty(bounty_id)`: poster-only, only while status is
+  `submitted`, only once 7 days have passed since submission
+  (`RECOVER_TIMEOUT_SECONDS = 604800`). It cancels the bounty and refunds
+  the full reward to the poster. Before the deadline the call reverts, so
+  judging always gets its full 7-day window.
+- `get_bounty` / `get_all_bounties` expose `submitted_at` and
+  `recoverable_at` (`submitted_at + 7 days`, 0 unless submitted). The
+  frontend shows both dates plus a live countdown, and a **Recover
+  reward** button once the deadline has passed.
+
+Deployed with this fix (testnet only):
+
+- **Bradbury** (chain 4221): `0x6C83dC7A10642Af8241E4Fd7520dD41B666Dd4dE` —
+  live-verified 2026-11-29 (create → submit → recover-before-timeout
+  reverts as designed).
+- **Studionet** (chain 61999): `0x8Cd00f0898b68edD46c40Df7B6d1489bAF4bbf3b` —
+  live-verified with read-back (`recoverable_at − submitted_at` is
+  exactly 604800).
+
+Notes: the public Bradbury RPC does not expose `gen_call`, so contract
+reads (the bounty list) fail through it while writes work; the old
+`https://rpc-bradbury.genlayer.com` currently returns HTTP 522. The 7-day
+success path is proven by the Direct Mode tests (warped clock) in
+`tests/direct/test_bounty_judge.py`, not live — it cannot be tested live
+without waiting 7 days.
 
 ## Running the frontend
 
