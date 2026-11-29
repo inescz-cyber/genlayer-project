@@ -15,6 +15,19 @@ structured verdict (accepted / rejected + reasons).
 
 A poster may also cancel an open (not yet submitted) bounty for a full refund.
 
+Recovery path for a stuck submission (added 2026-11-29 after a steward
+review): if a bounty sits in "submitted" and judging never completes —
+e.g. the evidence URL cannot be fetched, or validators never reach
+consensus — the reward would otherwise be locked indefinitely, because
+cancel_bounty only works while the bounty is "open". To close that hole,
+submit_deliverable records the submission time (submitted_at, unix
+seconds from the transaction datetime, which GenVM pins deterministically
+— see _now_unix). Once RECOVER_TIMEOUT_SECONDS (7 days) have passed
+without a verdict, the poster may call recover_bounty: the bounty is
+cancelled and the full reward is refunded to the poster. No funds are
+ever stuck: every state has a bounded exit — open via cancel, submitted
+via judge or via timeout recovery, accepted/rejected via settlement.
+
 Judging uses gl.eq_principle.strict_eq over a strictly-structured verdict:
 the leader's LLM returns ONLY JSON — a verdict plus the lists of rubric
 item numbers met / failed, no free text — normalised with
@@ -27,11 +40,57 @@ Non-deterministic work (web fetch, LLM call) happens inside the function
 the equivalence principle invokes, so validators re-run it independently.
 """
 
+import datetime
 import json
 from dataclasses import dataclass
 
 import genlayer as gl
 from genlayer.types import *
+
+# Recovery timeout for a submitted bounty (7 days, in seconds). After a
+# bounty has sat in "submitted" for this long without a verdict, the poster
+# may call recover_bounty for a full refund (see the module docstring).
+RECOVER_TIMEOUT_SECONDS = 7 * 24 * 60 * 60
+
+
+def _now_unix() -> u256:
+    """Current transaction time as a unix timestamp (seconds).
+
+    Deterministic: GenVM pins the stdlib clock to the transaction datetime,
+    so every validator re-executing the transaction sees the same value
+    (GenLayer docs, "Transaction Context"). The raw ISO datetime from the
+    message is used as a fallback; if neither source is available the call
+    fails closed — a time-sensitive check that cannot be answered must not
+    silently pass.
+    """
+    try:
+        return u256(int(datetime.datetime.now(datetime.timezone.utc).timestamp()))
+    except Exception:
+        pass
+    raw = None
+    try:
+        raw = gl.message.raw.get("datetime")
+    except Exception:
+        raw = None
+    if raw is None or str(raw).strip() == "":
+        try:
+            raw = getattr(gl.message, "datetime", None)
+        except Exception:
+            raw = None
+    if raw is None or str(raw).strip() == "":
+        try:
+            raw = gl.message_raw.get("datetime")
+        except Exception:
+            raw = None
+    if raw is None or str(raw).strip() == "":
+        raise Exception("Transaction datetime unavailable")
+    s = str(raw).strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    dt = datetime.datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return u256(int(dt.timestamp()))
 
 
 @gl.storage.allow
@@ -48,6 +107,7 @@ class Bounty:
     evidence_url: str
     verdict: str  # accepted | rejected | ""
     reasons: str
+    submitted_at: u256  # unix seconds of the submission (0 while open)
 
 
 class BountyJudge(gl.contract.Contract):
@@ -78,6 +138,7 @@ class BountyJudge(gl.contract.Contract):
             evidence_url="",
             verdict="",
             reasons="",
+            submitted_at=0,
         )
         return bounty_id
 
@@ -96,6 +157,7 @@ class BountyJudge(gl.contract.Contract):
         bounty.deliverable = deliverable
         bounty.evidence_url = evidence_url
         bounty.status = "submitted"
+        bounty.submitted_at = _now_unix()
         self.bounties[bounty_id] = bounty
 
     def _judge(self, rubric: str, deliverable: str, evidence_url: str) -> dict:
@@ -178,6 +240,32 @@ class BountyJudge(gl.contract.Contract):
         self.bounties[bounty_id] = bounty
         gl.chain.Account(Address(bounty.poster)).emit_transfer(bounty.reward)
 
+    @gl.public.write
+    def recover_bounty(self, bounty_id: u256) -> None:
+        """Bounded recovery for a submitted bounty whose judging never
+        completes (evidence unfetchable, or validators never reach
+        consensus). Once RECOVER_TIMEOUT_SECONDS have passed since the
+        submission without a verdict, the poster may reclaim the full
+        reward; the bounty closes as "cancelled". Before the timeout the
+        call reverts, so judging always gets its full window first.
+        """
+        bounty = self.bounties[bounty_id]
+        if bounty.status != "submitted":
+            raise Exception("Only a submitted bounty can be recovered")
+        if gl.message.sender_address.as_hex != bounty.poster:
+            raise Exception("Only the poster can recover")
+        if bounty.submitted_at == 0:
+            raise Exception("Bounty has no submission time recorded")
+        if _now_unix() < bounty.submitted_at + RECOVER_TIMEOUT_SECONDS:
+            raise Exception("Recovery timeout has not elapsed")
+        bounty.status = "cancelled"
+        bounty.reasons = (
+            "Recovered by poster after 7 days without a verdict; "
+            "reward refunded in full."
+        )
+        self.bounties[bounty_id] = bounty
+        gl.chain.Account(Address(bounty.poster)).emit_transfer(bounty.reward)
+
     @gl.public.view
     def get_bounty(self, bounty_id: u256) -> dict:
         b = self.bounties[bounty_id]
@@ -193,6 +281,12 @@ class BountyJudge(gl.contract.Contract):
             "evidence_url": b.evidence_url,
             "verdict": b.verdict,
             "reasons": b.reasons,
+            "submitted_at": b.submitted_at,
+            "recoverable_at": (
+                b.submitted_at + RECOVER_TIMEOUT_SECONDS
+                if b.status == "submitted"
+                else 0
+            ),
         }
 
     @gl.public.view
@@ -214,6 +308,12 @@ class BountyJudge(gl.contract.Contract):
                 "evidence_url": b.evidence_url,
                 "verdict": b.verdict,
                 "reasons": b.reasons,
+                "submitted_at": b.submitted_at,
+                "recoverable_at": (
+                    b.submitted_at + RECOVER_TIMEOUT_SECONDS
+                    if b.status == "submitted"
+                    else 0
+                ),
             }
             for bounty_id, b in self.bounties.items()
         }
