@@ -8,11 +8,25 @@ verdict is applied — the real multi-validator consensus is a Studio/testnet
 concern (see README).
 """
 
+import datetime
 import json
 
 import pytest
 
 from tests.direct.conftest import to_hex
+
+RECOVER_TIMEOUT_SECONDS = 7 * 24 * 60 * 60  # must match the contract constant
+
+
+def _warp_forward(direct_vm, days=0, seconds=0):
+    """Move the VM clock forward from its current (warped) time.
+
+    The test runs inside the VM activate() context, so datetime.now()
+    returns the VM's warped clock — the same clock the contract reads.
+    """
+    now = datetime.datetime.now(datetime.timezone.utc)
+    target = now + datetime.timedelta(days=days, seconds=seconds)
+    direct_vm.warp(target.isoformat())
 
 # NOTE (GenVM v0.4 / gltest 0.30.0): the three judge tests below are marked
 # xfail, NOT because the contract is wrong, but because of a harness bug in
@@ -233,3 +247,99 @@ def test_get_all_bounties(direct_vm, direct_deploy, direct_alice):
     assert len(all_b) == 2
     assert all_b[0]["status"] == "open"
     assert all_b[1]["status"] == "open"
+
+
+# --- Recovery path (steward fix, 2026-11-29) ---
+
+
+def test_submit_records_submitted_at(
+    direct_vm, direct_deploy, direct_alice, direct_bob
+):
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+
+    direct_vm.sender = direct_bob
+    contract.submit_deliverable(0, "Done.", "https://example.com/landing")
+
+    b = contract.get_bounty(0)
+    assert b["submitted_at"] > 0
+    assert b["recoverable_at"] - b["submitted_at"] == RECOVER_TIMEOUT_SECONDS
+
+
+def test_recoverable_at_zero_before_submit(direct_vm, direct_deploy, direct_alice):
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+
+    b = contract.get_bounty(0)
+    assert b["submitted_at"] == 0
+    assert b["recoverable_at"] == 0
+
+
+def test_recover_before_timeout_fails(
+    direct_vm, direct_deploy, direct_alice, direct_bob
+):
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+
+    direct_vm.sender = direct_bob
+    contract.submit_deliverable(0, "Done.", "https://example.com/landing")
+
+    direct_vm.sender = direct_alice
+    with direct_vm.expect_revert("Recovery timeout has not elapsed"):
+        contract.recover_bounty(0)
+
+
+def test_recover_after_timeout_refunds_poster(
+    direct_vm, direct_deploy, direct_alice, direct_bob
+):
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+
+    direct_vm.sender = direct_bob
+    contract.submit_deliverable(0, "Done.", "https://example.com/landing")
+
+    _warp_forward(direct_vm, days=7, seconds=3600)
+    direct_vm.sender = direct_alice
+    contract.recover_bounty(0)
+
+    b = contract.get_bounty(0)
+    assert b["status"] == "cancelled"
+
+
+def test_recover_by_non_poster_fails(
+    direct_vm, direct_deploy, direct_alice, direct_bob
+):
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+
+    direct_vm.sender = direct_bob
+    contract.submit_deliverable(0, "Done.", "https://example.com/landing")
+
+    _warp_forward(direct_vm, days=8)
+    direct_vm.sender = direct_bob
+    with direct_vm.expect_revert("Only the poster can recover"):
+        contract.recover_bounty(0)
+
+
+def test_recover_open_bounty_fails(direct_vm, direct_deploy, direct_alice):
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+
+    direct_vm.sender = direct_alice
+    with direct_vm.expect_revert("Only a submitted bounty can be recovered"):
+        contract.recover_bounty(0)
+
+
+def test_recover_twice_fails(direct_vm, direct_deploy, direct_alice, direct_bob):
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+
+    direct_vm.sender = direct_bob
+    contract.submit_deliverable(0, "Done.", "https://example.com/landing")
+
+    _warp_forward(direct_vm, days=8)
+    direct_vm.sender = direct_alice
+    contract.recover_bounty(0)
+
+    with direct_vm.expect_revert("Only a submitted bounty can be recovered"):
+        contract.recover_bounty(0)
