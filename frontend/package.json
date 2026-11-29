@@ -10,7 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "genlayer-js": "^1.1.8",
+    "genlayer-js": "^2.2.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "viem": "^2.57.20"

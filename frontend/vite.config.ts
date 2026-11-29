@@ -4,4 +4,7 @@ import { defineConfig } from 'vite'
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
+  // GitHub Pages serves this app at https://inescz-cyber.github.io/genlayer-project/
+  // so asset URLs must be prefixed with the repo name.
+  base: '/genlayer-project/',
 })
