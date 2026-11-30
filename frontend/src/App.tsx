@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  WALLET_META,
+  clearActiveWallet,
   connectWallet,
   getAccounts,
+  getActiveProvider,
   getChainId,
   getContractAddress,
   getExplorerUrl,
+  getStoredWalletChoice,
+  isAnyWalletInstalled,
   isMetaMaskInstalled,
+  isPhantomInstalled,
+  setActiveWallet,
+  type WalletChoice,
 } from "./lib/genlayer";
 import { BountyJudge, type Bounty } from "./lib/bountyJudge";
 
@@ -77,6 +85,9 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string>("");
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  // Wallet the user picked in the chooser (MetaMask or Phantom).
+  const [wallet, setWallet] = useState<WalletChoice | null>(null);
+  const [showChooser, setShowChooser] = useState(false);
   // Unix seconds, re-rendered every 30s so the recovery countdown stays live.
   const [now, setNow] = useState<number>(() => Math.floor(Date.now() / 1000));
 
@@ -93,8 +104,13 @@ export default function App() {
   const [evidenceUrl, setEvidenceUrl] = useState("");
 
   const judge = useMemo(
-    () => new BountyJudge(contractAddress || undefined, account || undefined),
-    [contractAddress, account]
+    () =>
+      new BountyJudge(
+        contractAddress || undefined,
+        account || undefined,
+        getActiveProvider()
+      ),
+    [contractAddress, account, wallet]
   );
 
   const refresh = useCallback(async () => {
@@ -113,11 +129,31 @@ export default function App() {
     }
   }, [judge, contractAddress]);
 
+  // Runs once on mount: restore the saved wallet choice (or label the
+  // detected provider) and pick up an already-connected account. Kept
+  // separate from the refresh effect below on purpose: the refresh
+  // callback changes identity whenever the account changes, and re-running
+  // this detection then would undo a Disconnect (getAccounts would
+  // re-detect the same address right after the user disconnected).
   useEffect(() => {
+    const stored = getStoredWalletChoice();
+    if (stored) {
+      setActiveWallet(stored);
+      setWallet(stored);
+    } else {
+      // No stored choice: label the detected provider, if any, so the
+      // header shows which wallet the auto-detected account belongs to.
+      const p = getActiveProvider();
+      if (p?.isMetaMask) setWallet("metamask");
+      else if (p?.isPhantom) setWallet("phantom");
+    }
     getAccounts().then((accs) => {
       if (accs[0]) setAccount(accs[0]);
     });
     setChainId(getChainId());
+  }, []);
+
+  useEffect(() => {
     refresh();
   }, [refresh]);
 
@@ -130,7 +166,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const provider = (window as any).ethereum;
+    const provider = getActiveProvider();
     if (!provider?.on) return;
     const onAccounts = (accs: string[]) => setAccount(accs[0] || "");
     const onChain = () => window.location.reload();
@@ -140,18 +176,33 @@ export default function App() {
       provider.removeListener?.("accountsChanged", onAccounts);
       provider.removeListener?.("chainChanged", onChain);
     };
-  }, []);
+  }, [wallet]);
 
-  async function onConnect() {
+  async function onConnect(choice: WalletChoice) {
     setNotice(null);
+    setShowChooser(false);
     try {
-      const addr = await connectWallet();
-      setAccount(addr);
+      const { address, wallet: connectedWallet } = await connectWallet(choice);
+      setWallet(connectedWallet);
+      setAccount(address);
       setChainId(await getChainId());
-      setNotice({ kind: "ok", text: `Connected as ${addr}` });
+      setNotice({
+        kind: "ok",
+        text: `Connected with ${WALLET_META[connectedWallet].label} as ${address}`,
+      });
     } catch (e: any) {
       setNotice({ kind: "err", text: e.message });
     }
+  }
+
+  function onDisconnect() {
+    clearActiveWallet();
+    setWallet(null);
+    setAccount("");
+    setNotice({
+      kind: "ok",
+      text: "Wallet disconnected. Choose a wallet to connect again.",
+    });
   }
 
   function onSaveAddress() {
@@ -238,16 +289,32 @@ export default function App() {
         <div className="wallet">
           {account ? (
             <>
-              <span className="addr">{shortAddr(account)}</span>
+              <span className="addr">
+                {wallet ? `${WALLET_META[wallet].label} · ` : ""}
+                {shortAddr(account)}
+              </span>
               <span className="chain">chain {chainId || "?"}</span>
+              <span className="wallet-actions">
+                <button className="mini" onClick={() => setShowChooser(true)}>
+                  Switch wallet
+                </button>
+                <button className="mini" onClick={onDisconnect}>
+                  Disconnect
+                </button>
+              </span>
             </>
           ) : (
-            <button onClick={onConnect} disabled={!isMetaMaskInstalled()}>
-              Connect MetaMask
-            </button>
-          )}
-          {!isMetaMaskInstalled() && (
-            <p className="hint">MetaMask is required to sign transactions.</p>
+            <>
+              <button onClick={() => setShowChooser(true)}>
+                Connect wallet
+              </button>
+              {!isAnyWalletInstalled() && (
+                <p className="hint">
+                  No wallet detected — install MetaMask or Phantom to sign
+                  transactions.
+                </p>
+              )}
+            </>
           )}
         </div>
       </header>
@@ -255,6 +322,58 @@ export default function App() {
       {notice && (
         <div className={`notice ${notice.kind === "ok" ? "notice-ok" : "notice-err"}`}>
           {notice.text}
+        </div>
+      )}
+
+      {showChooser && (
+        <div className="modal-overlay" onClick={() => setShowChooser(false)}>
+          <div
+            className="modal"
+            role="dialog"
+            aria-label="Choose a wallet"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2>Connect a wallet</h2>
+            <p className="muted">
+              Choose which wallet signs your BountyJudge transactions on
+              GenLayer Bradbury.
+            </p>
+            <div className="wallet-options">
+              {(["metamask", "phantom"] as WalletChoice[]).map((choice) => {
+                const installed =
+                  choice === "metamask"
+                    ? isMetaMaskInstalled()
+                    : isPhantomInstalled();
+                return (
+                  <div key={choice} className="wallet-option">
+                    <div>
+                      <strong>{WALLET_META[choice].label}</strong>
+                      <p className="muted">
+                        {installed ? "Installed" : "Not installed"}
+                      </p>
+                    </div>
+                    {installed ? (
+                      <button onClick={() => onConnect(choice)}>Connect</button>
+                    ) : (
+                      <a
+                        href={WALLET_META[choice].installUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Install {WALLET_META[choice].label}
+                      </a>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <button
+              className="secondary"
+              onClick={() => setShowChooser(false)}
+            >
+              Cancel
+            </button>
+          </div>
         </div>
       )}
 

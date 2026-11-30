@@ -296,3 +296,91 @@ button.danger:hover:not(:disabled) {
 .footer {
   margin-top: 8px;
 }
+
+/* Wallet chooser modal */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 50;
+}
+
+.modal {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+  width: 100%;
+  max-width: 420px;
+}
+
+.modal h2 {
+  margin: 0 0 8px;
+  font-size: 1.25rem;
+}
+
+.modal p {
+  margin: 0;
+}
+
+.wallet-options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 16px 0;
+}
+
+.wallet-option {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+
+.wallet-option p {
+  margin: 2px 0 0;
+  font-size: 0.9rem;
+}
+
+.wallet-option a {
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+button.secondary {
+  background: #fff;
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+button.secondary:hover:not(:disabled) {
+  background: #f3f4f6;
+}
+
+.wallet-actions {
+  display: flex;
+  gap: 12px;
+}
+
+.wallet button.mini {
+  background: transparent;
+  color: var(--muted);
+  border: none;
+  padding: 2px 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.wallet button.mini:hover:not(:disabled) {
+  background: transparent;
+  color: var(--text);
+}
