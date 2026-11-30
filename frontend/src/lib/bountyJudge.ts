@@ -66,14 +66,18 @@ export class BountyJudge {
   private contractAddress: `0x${string}`;
   private client: any;
 
-  constructor(contractAddress?: string, account?: string | null) {
+  constructor(
+    contractAddress?: string,
+    account?: string | null,
+    provider?: any
+  ) {
     this.contractAddress = (contractAddress ||
       getContractAddress()) as `0x${string}`;
-    this.client = createGenLayerClient(account || undefined);
+    this.client = createGenLayerClient(account || undefined, provider ?? undefined);
   }
 
-  updateAccount(address: string): void {
-    this.client = createGenLayerClient(address);
+  updateAccount(address: string, provider?: any): void {
+    this.client = createGenLayerClient(address, provider ?? undefined);
   }
 
   requireAddress(): void {
