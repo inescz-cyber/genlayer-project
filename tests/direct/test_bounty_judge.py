@@ -162,7 +162,7 @@ def test_submit_rejects_metadata_url(direct_vm, direct_deploy, direct_alice, dir
     contract = direct_deploy("contracts/BountyJudge.py")
     _create(direct_vm, contract, direct_alice)
     direct_vm.sender = direct_bob
-    with direct_vm.expect_revert("Evidence URL must target a public hostname"):
+    with direct_vm.expect_revert("Evidence URL must use a hostname, not an IP address"):
         contract.submit_deliverable(0, "x", "http://169.254.169.254/latest/meta-data")
 
 

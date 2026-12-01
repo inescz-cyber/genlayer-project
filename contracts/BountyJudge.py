@@ -77,6 +77,15 @@ def _validate_evidence_url(url: str) -> None:
     # Reject IP literals (incl. dotted/hex/octal forms): force a hostname.
     if re.match(r"^[0-9a-fA-F.:]+$", host) and ("." in host or ":" in host):
         raise Exception("Evidence URL must use a hostname, not an IP address")
+    # Reject numeric host forms that resolve to a loopback via inet_aton
+    # semantics, e.g. decimal integer "2130706433" or hex scalar/octets
+    # "0x7f000001", "0x7f.0.0.1", "0x7f.1". Paren "0x..." labels whose
+    # remainder is hex digits (dotted or not) are treated as an address;
+    # real hostnames like "0xffmpeg.com" keep non-hex chars and pass.
+    if re.match(r"^[0-9]+$", host) or re.match(
+        r"^0x[0-9a-fA-F]+(\.[0-9a-fA-F]+)*$", host
+    ):
+        raise Exception("Evidence URL must use a hostname, not an IP address")
     # Reject loopback / link-local / metadata hosts.
     local = (
         "localhost",
