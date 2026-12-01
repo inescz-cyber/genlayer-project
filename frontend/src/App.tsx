@@ -32,6 +32,20 @@ function shortAddr(addr: string): string {
   return `${addr.slice(0, 6)}…${addr.slice(-4)}`;
 }
 
+/** Only render an evidence URL as a clickable link if it is http(s).
+ * On-chain evidence_url is hunter-controlled; rendering it as href
+ * verbatim would allow javascript:/data: URIs to run when clicked
+ * (see review finding F-01). Returns "" for anything unsafe. */
+function safeHttpUrl(url: string): string {
+  if (!url) return "";
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.href : "";
+  } catch {
+    return "";
+  }
+}
+
 function statusLabel(status: string): string {
   switch (status) {
     case "open":
@@ -482,10 +496,12 @@ export default function App() {
               {b.deliverable && (
                 <p>
                   <strong>Deliverable:</strong> {b.deliverable}{" "}
-                  {b.evidence_url && (
-                    <a href={b.evidence_url} target="_blank" rel="noreferrer">
+                  {b.evidence_url && safeHttpUrl(b.evidence_url) ? (
+                    <a href={safeHttpUrl(b.evidence_url)} target="_blank" rel="noreferrer">
                       evidence ↗
                     </a>
+                  ) : (
+                    <span className="muted">(evidence link not shown — non-http URL)</span>
                   )}
                 </p>
               )}

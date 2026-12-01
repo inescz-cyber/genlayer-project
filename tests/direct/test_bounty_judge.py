@@ -139,6 +139,68 @@ def test_submit_twice_fails(direct_vm, direct_deploy, direct_alice, direct_bob):
         contract.submit_deliverable(0, "Second.", "https://example.com/2")
 
 
+# --- Evidence URL validation (SSRF guard, review finding BJ-01) ---
+
+
+def test_submit_rejects_javascript_url(direct_vm, direct_deploy, direct_alice, direct_bob):
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+    direct_vm.sender = direct_bob
+    with direct_vm.expect_revert("Evidence URL must be http(s)"):
+        contract.submit_deliverable(0, "x", "javascript:alert(1)")
+
+
+def test_submit_rejects_ip_url(direct_vm, direct_deploy, direct_alice, direct_bob):
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+    direct_vm.sender = direct_bob
+    with direct_vm.expect_revert("Evidence URL must use a hostname"):
+        contract.submit_deliverable(0, "x", "http://127.0.0.1/admin")
+
+
+def test_submit_rejects_metadata_url(direct_vm, direct_deploy, direct_alice, direct_bob):
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+    direct_vm.sender = direct_bob
+    with direct_vm.expect_revert("Evidence URL must use a hostname, not an IP address"):
+        contract.submit_deliverable(0, "x", "http://169.254.169.254/latest/meta-data")
+
+
+def test_submit_rejects_localhost_url(direct_vm, direct_deploy, direct_alice, direct_bob):
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+    direct_vm.sender = direct_bob
+    with direct_vm.expect_revert("Evidence URL must target a public hostname"):
+        contract.submit_deliverable(0, "x", "http://localhost:8545")
+
+
+def test_submit_accepts_public_https_url(direct_vm, direct_deploy, direct_alice, direct_bob):
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+    direct_vm.sender = direct_bob
+    contract.submit_deliverable(0, "Done.", "https://example.com/landing")
+    b = contract.get_bounty(0)
+    assert b["evidence_url"] == "https://example.com/landing"
+
+
+# --- Judge consistency check (review finding BJ-02) ---
+
+
+@_JUDGE_XFAIL
+def test_judge_accepted_covers_all_rubric_items(
+    direct_vm, direct_deploy, direct_alice, direct_bob
+):
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+    direct_vm.sender = direct_bob
+    contract.submit_deliverable(0, "Done.", "https://example.com/landing")
+    # Verdict omits item 3 -> must revert even though "accepted".
+    _setup_judge_mocks(direct_vm, "accepted", met=(1, 2))
+    direct_vm.sender = direct_alice
+    with direct_vm.expect_revert("Accepted verdict does not cover every rubric item"):
+        contract.judge_bounty(0)
+
+
 @_JUDGE_XFAIL
 def test_judge_accepted(direct_vm, direct_deploy, direct_alice, direct_bob):
     contract = direct_deploy("contracts/BountyJudge.py")
