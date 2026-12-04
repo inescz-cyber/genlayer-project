@@ -53,7 +53,9 @@ def _create(direct_vm, contract, sender, reward=ONE_GEN):
     direct_vm.value = reward
     bounty_id = contract.create_bounty(
         "Build a landing page",
-        "1) Page renders without errors. 2) Has a signup form. 3) Loads in under 2s.",
+        # Multi-line: _rubric_item_count only counts "N)" / "N." at the
+        # start of a line, so this is a 3-item rubric (total_items == 3).
+        "1) Page renders without errors.\n2) Has a signup form.\n3) Loads in under 2s.",
     )
     direct_vm.value = 0
     return bounty_id
@@ -260,6 +262,145 @@ def test_judge_twice_fails(direct_vm, direct_deploy, direct_alice, direct_bob):
     contract.judge_bounty(0)
 
     with direct_vm.expect_revert("Bounty has no submission to judge"):
+        contract.judge_bounty(0)
+
+
+# --- Partial payment (Milestone v2) ---
+
+
+def _setup_judge_mocks_text(vm, verdict, met=(1, 2, 3), failed=()):
+    """Mock the judge with a DOUBLE-encoded JSON verdict.
+
+    gltest 0.30's _handle_llm_request runs json.loads once on the mock
+    string: a single-encoded verdict becomes a dict and the v0.4 stdlib
+    rejects it ("JSON result is not text") — which is why the older judge
+    tests above are xfail. Double-encoding makes that single loads()
+    yield the JSON *text*, which the stdlib then parses itself, so these
+    tests exercise the real judge + settlement path in Direct Mode.
+    """
+    vm.mock_web(
+        r".*example\.com.*",
+        {"status": 200, "body": "Evidence page: landing page live, signup form present, loads in 1.2s."},
+    )
+    vm.mock_llm(
+        r".*impartial judge.*",
+        json.dumps(
+            json.dumps(
+                {"verdict": verdict, "met": list(met), "failed": list(failed)}
+            )
+        ),
+    )
+
+
+def test_judge_partial_two_thirds(direct_vm, direct_deploy, direct_alice, direct_bob):
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+
+    direct_vm.sender = direct_bob
+    contract.submit_deliverable(0, "Done.", "https://example.com/landing")
+
+    _setup_judge_mocks_text(direct_vm, "partial", met=(1, 2), failed=(3,))
+    direct_vm.sender = direct_alice
+    contract.judge_bounty(0)
+
+    b = contract.get_bounty(0)
+    assert b["status"] == "partial"
+    assert b["verdict"] == "partial"
+    assert b["reasons"] == (
+        "Rubric items met: 1, 2. Items failed: 3. "
+        "Paid 2/3 of reward (0.666666666666666666 GEN); "
+        "refunded 1/3 (0.333333333333333334 GEN)."
+    )
+
+
+def test_judge_partial_one_third(direct_vm, direct_deploy, direct_alice, direct_bob):
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+
+    direct_vm.sender = direct_bob
+    contract.submit_deliverable(0, "Done.", "https://example.com/landing")
+
+    _setup_judge_mocks_text(direct_vm, "partial", met=(1,), failed=(2, 3))
+    direct_vm.sender = direct_alice
+    contract.judge_bounty(0)
+
+    b = contract.get_bounty(0)
+    assert b["status"] == "partial"
+    assert b["verdict"] == "partial"
+    assert b["reasons"] == (
+        "Rubric items met: 1. Items failed: 2, 3. "
+        "Paid 1/3 of reward (0.333333333333333333 GEN); "
+        "refunded 2/3 (0.666666666666666667 GEN)."
+    )
+
+
+def test_judge_partial_remainder(direct_vm, direct_deploy, direct_alice, direct_bob):
+    # Reward of 10 wei is not divisible by 3: 2/3 truncates to 6 wei for
+    # the hunter, the remaining 4 wei (incl. the rounding dust) go to
+    # the poster, so hunter + poster == reward exactly.
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice, reward=10)
+
+    direct_vm.sender = direct_bob
+    contract.submit_deliverable(0, "Done.", "https://example.com/landing")
+
+    _setup_judge_mocks_text(direct_vm, "partial", met=(1, 2), failed=(3,))
+    direct_vm.sender = direct_alice
+    contract.judge_bounty(0)
+
+    b = contract.get_bounty(0)
+    assert b["status"] == "partial"
+    assert b["reasons"] == (
+        "Rubric items met: 1, 2. Items failed: 3. "
+        "Paid 2/3 of reward (0.000000000000000006 GEN); "
+        "refunded 1/3 (0.000000000000000004 GEN)."
+    )
+
+
+def test_judge_partial_twice_fails(direct_vm, direct_deploy, direct_alice, direct_bob):
+    # A partial verdict closes the bounty, like accepted/rejected: it
+    # cannot be judged (or re-judged) again.
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+
+    direct_vm.sender = direct_bob
+    contract.submit_deliverable(0, "Done.", "https://example.com/landing")
+
+    _setup_judge_mocks_text(direct_vm, "partial", met=(1, 2), failed=(3,))
+    direct_vm.sender = direct_alice
+    contract.judge_bounty(0)
+
+    with direct_vm.expect_revert("Bounty has no submission to judge"):
+        contract.judge_bounty(0)
+
+
+def test_judge_partial_all_met_fails(direct_vm, direct_deploy, direct_alice, direct_bob):
+    # "Partial" while every rubric item is met is really an accepted
+    # verdict — the contract must reject it, not pay 3/3 as a split.
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+
+    direct_vm.sender = direct_bob
+    contract.submit_deliverable(0, "Done.", "https://example.com/landing")
+
+    _setup_judge_mocks_text(direct_vm, "partial", met=(1, 2, 3), failed=())
+    direct_vm.sender = direct_alice
+    with direct_vm.expect_revert("Partial verdict covers every rubric item"):
+        contract.judge_bounty(0)
+
+
+def test_judge_partial_none_met_fails(direct_vm, direct_deploy, direct_alice, direct_bob):
+    # "Partial" with nothing met is really a rejected verdict — the
+    # contract must reject it, not pay 0/3 as a split.
+    contract = direct_deploy("contracts/BountyJudge.py")
+    _create(direct_vm, contract, direct_alice)
+
+    direct_vm.sender = direct_bob
+    contract.submit_deliverable(0, "Done.", "https://example.com/landing")
+
+    _setup_judge_mocks_text(direct_vm, "partial", met=(), failed=(1, 2, 3))
+    direct_vm.sender = direct_alice
+    with direct_vm.expect_revert("Partial verdict lists no rubric items met"):
         contract.judge_bounty(0)
 
 

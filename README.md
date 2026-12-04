@@ -81,9 +81,13 @@ One contract class, `BountyJudge`, extending `gl.contract.Contract`.
    was rewritten to the `strict_eq` + structured-JSON pattern, which is the
    same pattern the official boilerplate's `football_bets.py` uses.)
 4. **Settle** — if accepted: status → `accepted`, the full reward is sent to
-   the hunter. If rejected: status → `rejected`, the full reward is refunded
-   to the poster. The transfer is an EVM-level value send to the recipient's
-   account (`gl.chain.Account(address).emit_transfer(...)`, applied on
+   the hunter. If partial: status → `partial`, the hunter is paid
+   (met / total) of the reward and the poster is refunded the remainder
+   (integer division; any rounding dust goes to the poster, so the two
+   shares always sum to the reward exactly). If rejected: status →
+   `rejected`, the full reward is refunded to the poster. The transfer is
+   an EVM-level value send to the recipient's account
+   (`gl.chain.Account(address).emit_transfer(...)`, applied on
    finalization). If validators disagree on the verdict, `strict_eq`
    fails and the call reverts — fail-closed, the bounty stays `submitted`
    and can be re-judged.
@@ -116,6 +120,15 @@ of `tests/direct/test_bounty_judge.py`). The judge path must be verified
 on Studionet instead. Web and LLM calls are mocked (`vm.mock_web`,
 `vm.mock_llm`). (Before the migration, on 2026-11-16, the suite was
 14 passed on genlayer-py 0.18.0 / genlayer-test 0.29.2.)
+
+Result (2026-12-04, Milestone v2 partial payment): **29 passed, 4 xfailed**.
+The 6 new partial-payment tests (2/3 and 1/3 splits, remainder handling,
+partial cannot be re-judged, two invalid-partial reverts) run for real in
+Direct Mode: they mock the LLM verdict double-encoded, which works around
+the gltest 0.30 mock bug (see the note above `_setup_judge_mocks_text` in
+the test file). The 4 xfailed tests are the older judge paths (accepted /
+rejected / accepted-coverage / judge-twice) — still blocked by that mock
+bug, verified on Studionet instead.
 
 ### GenLayer Studio (user step — needs a browser)
 

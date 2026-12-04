@@ -46,6 +46,36 @@ function safeHttpUrl(url: string): string {
   }
 }
 
+/** Parse "Rubric items met: 1, 2. Items failed: 3." out of a reasons
+ * string, so the bounty card can show the per-item breakdown as chips.
+ * Returns null when the reasons do not carry the lists. */
+function parseVerdictItems(reasons: string): { met: string[]; failed: string[] } | null {
+  const m = reasons.match(/Rubric items met: ([^.]*)\. Items failed: ([^.]*)\./);
+  if (!m) return null;
+  const split = (s: string) =>
+    s.trim() === "none" ? [] : s.split(",").map((x) => x.trim()).filter(Boolean);
+  return { met: split(m[1]), failed: split(m[2]) };
+}
+
+function VerdictBreakdown({ reasons }: { reasons: string }) {
+  const items = parseVerdictItems(reasons);
+  if (!items || (items.met.length === 0 && items.failed.length === 0)) return null;
+  return (
+    <p className="verdict-items">
+      {items.met.map((n) => (
+        <span key={`met-${n}`} className="verdict-item verdict-item-met">
+          ✓ Item {n} met
+        </span>
+      ))}
+      {items.failed.map((n) => (
+        <span key={`failed-${n}`} className="verdict-item verdict-item-failed">
+          ✗ Item {n} failed
+        </span>
+      ))}
+    </p>
+  );
+}
+
 function statusLabel(status: string): string {
   switch (status) {
     case "open":
@@ -54,6 +84,8 @@ function statusLabel(status: string): string {
       return "Submitted — awaiting judge";
     case "accepted":
       return "Accepted — paid";
+    case "partial":
+      return "Partially accepted — split paid";
     case "rejected":
       return "Rejected — refunded";
     case "cancelled":
@@ -506,9 +538,12 @@ export default function App() {
                 </p>
               )}
               {b.verdict && (
-                <p className={`verdict verdict-${b.verdict}`}>
-                  <strong>Verdict: {b.verdict}</strong> — {b.reasons}
-                </p>
+                <>
+                  <p className={`verdict verdict-${b.verdict}`}>
+                    <strong>Verdict: {b.verdict}</strong> — {b.reasons}
+                  </p>
+                  <VerdictBreakdown reasons={b.reasons} />
+                </>
               )}
               {b.status === "submitted" && (
                 <p className="recovery">
@@ -610,7 +645,9 @@ export default function App() {
         <p className="muted">
           Testnet only (Bradbury). Rewards are testnet GEN from the faucet — no
           real funds. If a bounty is rejected, the reward is refunded to the
-          poster in full; if accepted, it is paid to the hunter. If judging
+          poster in full; if accepted, it is paid to the hunter; if partially
+          accepted, the hunter is paid the share for the rubric items met
+          and the poster is refunded the rest. If judging
           never completes, the poster can recover the full reward once the
           7-day recovery deadline shown on the bounty has passed — no funds
           are ever stuck.

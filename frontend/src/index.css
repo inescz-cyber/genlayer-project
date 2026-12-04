@@ -226,6 +226,11 @@ button.danger:hover:not(:disabled) {
   color: var(--ok);
 }
 
+.badge-partial {
+  background: var(--warn-bg);
+  color: #92400e;
+}
+
 .badge-rejected,
 .badge-cancelled {
   background: #f3f4f6;
@@ -266,6 +271,35 @@ button.danger:hover:not(:disabled) {
 .verdict-accepted {
   background: var(--ok-bg);
   color: var(--ok);
+}
+
+.verdict-partial {
+  background: var(--warn-bg);
+  color: #92400e;
+}
+
+.verdict-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 0;
+}
+
+.verdict-item {
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.verdict-item-met {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.verdict-item-failed {
+  background: var(--err-bg);
+  color: var(--err);
 }
 
 .verdict-rejected {
